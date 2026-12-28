@@ -1,0 +1,48 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 6 * * 1' # Weekly, so a new Go release that breaks the copy does not go unnoticed
+jobs:
+  test:
+    name: test (Go ${{ matrix.go }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.26.x', '1.27.x'] # The previous and the current Go release
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+      - name: Vet
+        working-directory: text
+        run: go vet ./...
+      - name: Test
+        working-directory: text
+        run: go test -race ./...
+  sync:
+    name: sync check
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: '.go-version'
+      - name: Check that the tree equals the pinned Go release plus patches
+        run: scripts/sync.sh check
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Note if a newer Go release exists
+        run: |
+          latest="$(curl -s --max-time 10 'https://go.dev/VERSION?m=text' | head -1)"
+          if [ -n "$latest" ] && [ "$latest" != "go$(cat .go-version)" ]; then
+            echo "::warning::Latest Go is $latest, but this copy is generated from go$(cat .go-version). To bump: set .go-version and run scripts/sync.sh update."
+          fi

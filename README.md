@@ -39,6 +39,7 @@ standard library sources. Together they are about 330 lines.
 | [`0002-print-check`](patches/0002-print-check.patch) | `PrintCheck`, a hook that sees every value before an action prints it and can reject it. |
 | [`0003-eq-no-value-format`](patches/0003-eq-no-value-format.patch) | `eq` names only the operand types in its "non-comparable" errors, never the values. |
 | [`0004-call-check`](patches/0004-call-check.patch) | `CallCheck`, hooks that see every function and method call before and after it runs and can reject it. |
+| [`0005-sync-cancel`](patches/0005-sync-cancel.patch) | Check the context’s done channel directly so cancellation takes effect before the next call. |
 
 ### ExecuteContext
 
@@ -53,8 +54,7 @@ if errors.Is(err, context.DeadlineExceeded) {
 
 The context is checked for every node the executor walks, and before every function or method
 call, so loops without output, long pipelines and deeply nested calls inside a single action are
-all stopped. The check is one atomic load; a context that cannot be canceled (such as
-`context.Background()`, which `Execute` uses) costs nothing. The error is the bare `ctx.Err()`, not
+all stopped. The executor polls `ctx.Done()` directly and skips the poll when that channel is nil. The error is the bare `ctx.Err()`, not
 wrapped in an `ExecError`. Output that was written before the context was done stays written.
 
 ### PrintCheck

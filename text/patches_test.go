@@ -372,3 +372,29 @@ func executeSlow(t *testing.T, text string, slow func(int) int) error {
 	defer cancel()
 	return tmpl.ExecuteContext(ctx, io.Discard, nil)
 }
+
+func TestExecuteContext_CancelBeforeNextCall(t *testing.T) {
+	for _, body := range []string{"{{stop}}", "{{stop}}{{next}}", "{{stop | next}}", "{{next (stop)}}"} {
+		t.Run(body, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			tmpl := Must(New("t").Funcs(FuncMap{
+				"stop": func() string { cancel(); return "" },
+				"next": func(...string) string { t.Error("called next after cancellation"); return "" },
+			}).Parse(body))
+			if err := tmpl.ExecuteContext(ctx, io.Discard, nil); err != context.Canceled {
+				t.Fatalf("got %v, want context.Canceled", err)
+			}
+		})
+	}
+}
+
+func TestExecuteContext_CancelInCallCheck(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	tmpl := Must(New("t").Funcs(FuncMap{"next": func() string { t.Error("called next after cancellation"); return "" }}).
+		CallCheck(func(string, []reflect.Value) error { cancel(); return nil }, nil).Parse("{{next}}"))
+	if err := tmpl.ExecuteContext(ctx, io.Discard, nil); err != context.Canceled {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+}

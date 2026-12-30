@@ -14,7 +14,6 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
-	"sync/atomic"
 )
 
 // maxExecDepth specifies the maximum stack depth of templates within
@@ -34,13 +33,13 @@ func initMaxExecDepth() int {
 // template so that multiple executions of the same template
 // can execute in parallel.
 type state struct {
-	tmpl      *Template
-	ctx       context.Context // ctx-ex: execution context; Execute uses context.Background.
-	wr        io.Writer
-	node      parse.Node   // current node, for errors
-	vars      []variable   // push-down stack of variable values.
-	depth     int          // the height of the stack of executing templates.
-	cancelled *atomic.Bool // ctx-ex: shared flag set by the context.AfterFunc watcher; nil if ctx cannot be canceled
+	tmpl  *Template
+	ctx   context.Context // ctx-ex: execution context; Execute uses context.Background.
+	wr    io.Writer
+	node  parse.Node      // current node, for errors
+	vars  []variable      // push-down stack of variable values.
+	depth int             // the height of the stack of executing templates.
+	done  <-chan struct{} // ctx-ex: cache ctx.Done for the walk and call checks.
 }
 
 // variable holds the dynamic value of a variable such as $, $x etc.
@@ -257,23 +256,15 @@ func (t *Template) executeContext(ctx context.Context, wr io.Writer, data any) (
 	state := &state{
 		tmpl: t,
 		ctx:  ctx,
+		done: ctx.Done(),
 		wr:   wr,
 		vars: []variable{{"$", value}},
-	}
-	// If the context can be canceled, watch it with a single context.AfterFunc
-	// callback that flips an atomic flag; walk polls that flag per node (a cheap
-	// monomorphic atomic load) instead of calling ctx.Err() every node.
-	// Contexts that can never be canceled (Background, TODO) have a nil Done
-	// channel, so the default Execute path installs nothing and pays nothing.
-	if ctx.Done() != nil {
-		state.cancelled = new(atomic.Bool)
-		stop := context.AfterFunc(ctx, func() { state.cancelled.Store(true) })
-		defer stop()
 	}
 	if t.Tree == nil || t.Root == nil {
 		state.errorf("%q is an incomplete or empty template", t.Name())
 	}
 	state.walk(value, t.Root)
+	state.checkCancelled()
 	return
 }
 
@@ -353,8 +344,14 @@ func (s *state) walk(dot reflect.Value, node parse.Node) {
 // checkCancelled aborts execution via a cancelError if the context is done. It is
 // polled per node in walk, and before every function or method call in evalCall.
 func (s *state) checkCancelled() {
-	if s.cancelled != nil && s.cancelled.Load() {
+	if s.done == nil {
+		return
+	}
+	// A callback scheduled by context.AfterFunc can lag behind the next call.
+	select {
+	case <-s.done:
 		panic(cancelError{s.ctx.Err()})
+	default:
 	}
 }
 
@@ -947,6 +944,7 @@ func (s *state) evalCall(dot, fun reflect.Value, isBuiltin bool, recv reflect.Va
 			s.at(node)
 			s.errorf("error calling %s: %w", name, err)
 		}
+		s.checkCancelled() // The hook can cancel the context.
 	}
 	v, err := safeCall(fun, argv)
 	if err == nil && check.after != nil {

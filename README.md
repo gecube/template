@@ -38,7 +38,7 @@ standard library sources. Together they are about 330 lines.
 | [`0001-exec-context`](patches/0001-exec-context.patch) | `ExecuteContext` and `ExecuteTemplateContext`. Execution stops with `ctx.Err()` when the context is canceled or its deadline passes. |
 | [`0002-print-check`](patches/0002-print-check.patch) | `PrintCheck`, a hook that sees every value before an action prints it and can reject it. |
 | [`0003-eq-no-value-format`](patches/0003-eq-no-value-format.patch) | `eq` names only the operand types in its "non-comparable" errors, never the values. |
-| [`0004-call-check`](patches/0004-call-check.patch) | `CallCheck`, hooks that see every function call before and after it runs and can reject it. |
+| [`0004-call-check`](patches/0004-call-check.patch) | `CallCheck`, hooks that see every function and method call before and after it runs and can reject it. |
 
 ### ExecuteContext
 
@@ -95,8 +95,8 @@ tmpl := template.New("t").CallCheck(
 A context stops a template between calls, not inside one, and a single call can allocate without
 bound. The first hook can refuse such a call by its arguments, before anything is allocated. The
 second one sees the result, so a caller can add up what a template has built so far. Both are called
-for builtins too, except `and` and `or`, and neither is called for methods of the data. Either hook
-can be `nil`.
+for builtins too, except `and` and `or`. Methods of the data are named with a leading dot (`.Get`),
+and their receiver is the first argument. Either hook can be `nil`.
 
 ## What this does not do
 

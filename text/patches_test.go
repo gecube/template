@@ -281,14 +281,42 @@ type testMethodData struct{}
 
 func (testMethodData) Hello() string { return "hello" }
 
-func TestCallCheck_MethodsAreNotChecked(t *testing.T) {
-	refuse := func(name string, _ []reflect.Value) error { return fmt.Errorf("unexpected call of %s", name) }
+func (testMethodData) Repeat(s string, n int) string { return strings.Repeat(s, n) }
+
+func TestCallCheck_MethodHasDotAndReceiver(t *testing.T) {
+	var log []string
+	before := func(name string, args []reflect.Value) error {
+		if _, ok := args[0].Interface().(testMethodData); !ok {
+			t.Errorf("expected the receiver as the first argument, got %s", args[0].Type())
+		}
+		log = append(log, fmt.Sprintf("before %s %d", name, len(args)))
+		return nil
+	}
+	after := func(name string, args []reflect.Value, result reflect.Value) error {
+		log = append(log, fmt.Sprintf("after %s %d = %v", name, len(args), result))
+		return nil
+	}
 	var out strings.Builder
-	if err := Must(New("t").CallCheck(refuse, nil).Parse("{{.Hello}}")).Execute(&out, testMethodData{}); err != nil {
+	tmpl := Must(New("t").CallCheck(before, after).Parse(`{{.Hello}} {{.Repeat "a" 3}}`))
+	if err := tmpl.Execute(&out, testMethodData{}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if out.String() != "hello" {
-		t.Fatalf("expected hello, got %q", out.String())
+	expected := []string{"before .Hello 1", "after .Hello 1 = hello", "before .Repeat 3", "after .Repeat 3 = aaa"}
+	if out.String() != "hello aaa" || !slices.Equal(log, expected) {
+		t.Fatalf("expected output hello aaa and calls %q, got %q and %q", expected, out.String(), log)
+	}
+}
+
+func TestCallCheck_BeforeErrorPreventsMethodCall(t *testing.T) {
+	errRefused := errors.New("refused")
+	refuse := func(string, []reflect.Value) error { return errRefused }
+	var out strings.Builder
+	err := Must(New("t").CallCheck(refuse, nil).Parse("{{.Hello}}")).Execute(&out, testMethodData{})
+	if !errors.Is(err, errRefused) || !strings.Contains(err.Error(), "error calling Hello") {
+		t.Fatalf("expected an error calling Hello that wraps the check's error, got %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("expected no output, got %q", out.String())
 	}
 }
 

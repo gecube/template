@@ -3,7 +3,10 @@ package template
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -177,6 +180,115 @@ func TestPrintCheck_UnsetPrintsEverything(t *testing.T) {
 	}
 	if out.String() != "[1 2]" {
 		t.Fatalf("expected [1 2], got %q", out.String())
+	}
+}
+
+func TestCallCheck_SeesNameArgsAndResult(t *testing.T) {
+	var log []string
+	format := func(args []reflect.Value) (values []any) {
+		for _, arg := range args {
+			values = append(values, arg.Interface()) // fmt prints a nested reflect.Value as its type
+		}
+		return values
+	}
+	before := func(name string, args []reflect.Value) error {
+		log = append(log, fmt.Sprintf("before %s %v", name, format(args)))
+		return nil
+	}
+	after := func(name string, args []reflect.Value, result reflect.Value) error {
+		log = append(log, fmt.Sprintf("after %s %v = %v", name, format(args), result))
+		return nil
+	}
+	funcs := FuncMap{"add": func(a, b int) int { return a + b }}
+	tmpl := Must(New("t").Funcs(funcs).CallCheck(before, after).Parse(`{{add 1 2 | printf "%d"}}`))
+	var out strings.Builder
+	if err := tmpl.Execute(&out, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	expected := []string{"before add [1 2]", "after add [1 2] = 3", "before printf [%d 3]", "after printf [%d 3] = 3"}
+	if out.String() != "3" || !slices.Equal(log, expected) {
+		t.Fatalf("expected output 3 and calls %q, got %q and %q", expected, out.String(), log)
+	}
+}
+
+func TestCallCheck_BeforeErrorPreventsCall(t *testing.T) {
+	errRefused := errors.New("refused")
+	called := false
+	tmpl := Must(New("t").Funcs(FuncMap{"boom": func() string { called = true; return "" }}).
+		CallCheck(func(string, []reflect.Value) error { return errRefused }, nil).
+		Parse("{{boom}}"))
+	err := tmpl.Execute(io.Discard, nil)
+	if !errors.Is(err, errRefused) || !strings.Contains(err.Error(), "error calling boom") {
+		t.Fatalf("expected an error calling boom that wraps the check's error, got %v", err)
+	}
+	if called {
+		t.Fatal("expected the function not to be called")
+	}
+}
+
+func TestCallCheck_AfterErrorStopsExecution(t *testing.T) {
+	errTooLarge := errors.New("too large")
+	after := func(_ string, _ []reflect.Value, result reflect.Value) error {
+		if result.Kind() == reflect.String && result.Len() > 3 {
+			return errTooLarge
+		}
+		return nil
+	}
+	tmpl := Must(New("t").Funcs(FuncMap{"id": func(s string) string { return s }}).
+		CallCheck(nil, after).
+		Parse(`{{id "ok"}} {{id "long"}} never`))
+	var out strings.Builder
+	err := tmpl.Execute(&out, nil)
+	if !errors.Is(err, errTooLarge) || !strings.Contains(err.Error(), "error calling id") {
+		t.Fatalf("expected an error calling id that wraps the check's error, got %v", err)
+	}
+	if out.String() != "ok " {
+		t.Fatalf("expected output to stop before the rejected result, got %q", out.String())
+	}
+}
+
+func TestCallCheck_AfterIsNotCalledOnError(t *testing.T) {
+	errFailed := errors.New("failed")
+	after := func(string, []reflect.Value, reflect.Value) error {
+		t.Error("expected after not to be called")
+		return nil
+	}
+	tmpl := Must(New("t").Funcs(FuncMap{"fail": func() (string, error) { return "", errFailed }}).
+		CallCheck(nil, after).
+		Parse("{{fail}}"))
+	if err := tmpl.Execute(io.Discard, nil); !errors.Is(err, errFailed) {
+		t.Fatalf("expected the function's error, got %v", err)
+	}
+}
+
+func TestCallCheck_BuiltinResultIsUnwrapped(t *testing.T) {
+	// The builtins index and slice return a reflect.Value; the check must see the value inside
+	var kind reflect.Kind
+	after := func(_ string, _ []reflect.Value, result reflect.Value) error {
+		kind = result.Kind()
+		return nil
+	}
+	tmpl := Must(New("t").CallCheck(nil, after).Parse("{{index . 0}}"))
+	if err := tmpl.Execute(io.Discard, []string{"a"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if kind != reflect.String {
+		t.Fatalf("expected a string result, got %s", kind)
+	}
+}
+
+type testMethodData struct{}
+
+func (testMethodData) Hello() string { return "hello" }
+
+func TestCallCheck_MethodsAreNotChecked(t *testing.T) {
+	refuse := func(name string, _ []reflect.Value) error { return fmt.Errorf("unexpected call of %s", name) }
+	var out strings.Builder
+	if err := Must(New("t").CallCheck(refuse, nil).Parse("{{.Hello}}")).Execute(&out, testMethodData{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.String() != "hello" {
+		t.Fatalf("expected hello, got %q", out.String())
 	}
 }
 

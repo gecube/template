@@ -31,13 +31,14 @@ tenants or third-party charts, the only fix is to patch the executor.
 ## The patches
 
 The patches live in [`patches/`](patches/) and are applied in order on top of the unmodified
-standard library sources. Together they are about 240 lines.
+standard library sources. Together they are about 330 lines.
 
 | Patch | What it adds |
 |-------|--------------|
 | [`0001-exec-context`](patches/0001-exec-context.patch) | `ExecuteContext` and `ExecuteTemplateContext`. Execution stops with `ctx.Err()` when the context is canceled or its deadline passes. |
 | [`0002-print-check`](patches/0002-print-check.patch) | `PrintCheck`, a hook that sees every value before an action prints it and can reject it. |
 | [`0003-eq-no-value-format`](patches/0003-eq-no-value-format.patch) | `eq` names only the operand types in its "non-comparable" errors, never the values. |
+| [`0004-call-check`](patches/0004-call-check.patch) | `CallCheck`, hooks that see every function call before and after it runs and can reject it. |
 
 ### ExecuteContext
 
@@ -76,12 +77,34 @@ Upstream formats both operands into the error when `eq` is called with values th
 compared. With a cyclic operand that is the same fatal stack overflow as above. The patched errors
 read `non-comparable types: T1 and T2` and `non-comparable type: T`.
 
+### CallCheck
+
+```go
+tmpl := template.New("t").CallCheck(
+	func(name string, args []reflect.Value) error {
+		// Return an error to stop execution instead of calling the function
+		return nil
+	},
+	func(name string, args []reflect.Value, result reflect.Value) error {
+		// Return an error to stop execution instead of using the result
+		return nil
+	},
+)
+```
+
+A context stops a template between calls, not inside one, and a single call can allocate without
+bound. The first hook can refuse such a call by its arguments, before anything is allocated. The
+second one sees the result, so a caller can add up what a template has built so far. Both are called
+for builtins too, except `and` and `or`, and neither is called for methods of the data. Either hook
+can be `nil`.
+
 ## What this does not do
 
 - A template that is blocked inside one function call is not interrupted until that call returns.
   Functions that can run long need their own limits.
-- It does not limit memory. A function that builds a huge value (repeating a string, growing a
-  list) can still exhaust memory before any deadline; that has to be fixed in the function map.
+- It does not limit memory on its own. A function that builds a huge value (repeating a string,
+  growing a list) can still exhaust memory before any deadline; that has to be fixed in the function
+  map, or refused in a `CallCheck` hook.
 - It does not include `html/template`.
 
 ## Versions

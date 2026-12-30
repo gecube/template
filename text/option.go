@@ -6,7 +6,10 @@
 
 package template
 
-import "strings"
+import (
+	"reflect"
+	"strings"
+)
 
 // missingKeyAction defines how to respond to indexing a map with a key that is not present.
 type missingKeyAction int
@@ -20,6 +23,26 @@ const (
 type option struct {
 	missingKey missingKeyAction
 	printCheck func(...any) error // print-check: vets each value before an action prints it; nil if unset
+	callCheck  callCheck          // call-check: vets each function call; zero if unset
+}
+
+// callCheck holds the functions set by CallCheck.
+type callCheck struct {
+	before func(name string, args []reflect.Value) error
+	after  func(name string, args []reflect.Value, result reflect.Value) error
+}
+
+// CallCheck sets functions that are called around every call of a template function: before with the
+// function's name and arguments, after with its result as well. If either returns an error, execution
+// stops as if the function had returned it. It exists because a single call can allocate without bound
+// (such as a function that repeats a string), which a context cannot stop. Builtins are included,
+// except "and" and "or", which only select one of their arguments; methods of the data are not. The
+// functions must not modify or retain the arguments. Either may be nil. The return value is the
+// template, so calls can be chained.
+func (t *Template) CallCheck(before func(name string, args []reflect.Value) error, after func(name string, args []reflect.Value, result reflect.Value) error) *Template {
+	t.init()
+	t.option.callCheck = callCheck{before: before, after: after}
+	return t
 }
 
 // PrintCheck sets a function that is called with every value before an action prints it. If it
